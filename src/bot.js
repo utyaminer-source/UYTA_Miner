@@ -1,5 +1,6 @@
 import { BRAND, NFT, TOKEN } from "./config.js";
 import * as game from "./game.js";
+import { adsRewardUrl } from "./ads-key.js";
 import { T } from "./messages.js";
 
 const fmt = (n) => Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -78,6 +79,17 @@ const ADMIN_HELP = [
   "/setwelcome &lt;text&gt; — custom /start message (/setwelcome reset to go back)",
   "/setsupportusername &lt;@username or link&gt; (or /setsupport) — Support button in the app (off to hide)",
   "",
+  "<b>Ads (AdsGram + Monetag) — /ads for anyone on staff, the rest owner only</b>",
+  "/ads — ads status, numbers and the AdsGram Reward URL",
+  "/adson · /adsoff — all ads on / off",
+  "/adsmode &lt;adsgram|monetag|both&gt; — which network runs (both = AdsGram first, Monetag only when AdsGram has no ad)",
+  "/setadsblock &lt;reward|wallet&gt; &lt;id&gt; — AdsGram block id (example: /setadsblock reward 62421 · /setadsblock wallet int-62423)",
+  "/setmonetag &lt;zone id|off&gt; — Monetag zone id (Monetag → Telegram Mini Apps)",
+  "/setadreward &lt;UTYA&gt; — UTYA per watched ad (example: /setadreward 0.5)",
+  "/setadlimit &lt;number&gt; — ads a user can watch per day (example: /setadlimit 20)",
+  "/setwalletad &lt;minutes|off&gt; — ad when the Wallet opens, at most once per X minutes (0 = every time)",
+  "/setopenad &lt;seconds|off&gt; — one automatic ad X seconds after the app opens (example: /setopenad 7)",
+  "",
   "<b>Owner only (IDs in ADMIN_IDS)</b>",
   "/setdepositaddress &lt;TON address&gt; — wallet that receives all payments",
   "/addadmin &lt;telegramId&gt; · /removeadmin &lt;telegramId&gt; · /admins",
@@ -102,7 +114,10 @@ const ALIASES = {
   "/maintenanceon": "/maintainpopupon",
   "/maintenanceoff": "/maintainpopupoff",
 };
-const OWNER_ONLY = new Set(["/setdepositaddress", "/addadmin", "/removeadmin"]);
+const OWNER_ONLY = new Set([
+  "/setdepositaddress", "/addadmin", "/removeadmin",
+  "/adson", "/adsoff", "/adsmode", "/setadsblock", "/setmonetag", "/setadreward", "/setadlimit", "/setwalletad", "/setopenad",
+]);
 
 export function createBot({ token, username, publicUrl, adminIds, webhookSecret, pay, extraChannels = [], bulkPerSecond = Number(process.env.BULK_PER_SECOND) || 25 }) {
   const api = `https://api.telegram.org/bot${token}`;
@@ -412,6 +427,105 @@ export function createBot({ token, username, publicUrl, adminIds, webhookSecret,
       } catch (err) {
         return fail(err);
       }
+    }
+
+    // ---------- ads (AdsGram + Monetag)
+    if (cmd === "/ads") {
+      const c = game.adsConfig(await game.getSettings());
+      const modeText = c.mode === "both" ? "BOTH (AdsGram first, Monetag as backup)" : c.mode === "adsgram" ? "AdsGram only" : "Monetag only";
+      const warn = [];
+      if (c.mode !== "monetag" && !c.savedReward) warn.push("⚠️ AdsGram reward block not set: /setadsblock reward &lt;id&gt;");
+      if (c.mode !== "monetag" && !c.savedWallet) warn.push("⚠️ AdsGram wallet block not set: /setadsblock wallet &lt;id&gt;");
+      if (c.mode !== "adsgram" && !c.savedZone) warn.push("⚠️ Monetag zone not set: /setmonetag &lt;zone id&gt;");
+      return reply(
+        [
+          `📺 Ads: <b>${c.enabled ? "ON ✅" : "OFF ⛔"}</b>`,
+          `Mode: <b>${modeText}</b>`,
+          "",
+          `🎬 Watch-ad (Mine tab): <b>${fmt(c.reward)} ${TOKEN.symbol}</b> per ad, max <b>${c.dailyLimit}</b> per day`,
+          `👛 Wallet ad: ${c.walletCooldownMin < 0 ? "OFF" : c.walletCooldownMin === 0 ? "every time the Wallet opens" : `at most once every ${c.walletCooldownMin} min`}`,
+          `🚀 Open ad: ${c.openAdSec > 0 ? `one ad ${c.openAdSec} seconds after the app opens` : "OFF"}`,
+          `AdsGram reward block: <code>${esc(c.savedReward || "not set")}</code>`,
+          `AdsGram wallet block: <code>${esc(c.savedWallet || "not set")}</code>`,
+          `Monetag zone: <code>${esc(c.savedZone || "not set")}</code>`,
+          ...(warn.length ? ["", ...warn] : []),
+          "",
+          `AdsGram Reward URL: ${c.callbackOn ? "connected ✅" : "not connected yet"}`,
+          "Paste this into AdsGram → your Reward block → Edit → Reward URL:",
+          `<code>${esc(adsRewardUrl(publicUrl))}</code>`,
+          "",
+          "Keep this link private: it pays rewards.",
+        ].join("\n"),
+      );
+    }
+    if (cmd === "/adson" || cmd === "/adsoff") {
+      const on = cmd === "/adson";
+      await game.updateSettings({ adsOff: !on });
+      return reply(on ? "✅ Ads are ON in the app. Check the setup with /ads" : "⛔ Ads are OFF. Nobody sees an ad. Turn back on with /adson");
+    }
+    if (cmd === "/adsmode") {
+      const v = arg.trim().toLowerCase();
+      if (v !== "adsgram" && v !== "monetag" && v !== "both") {
+        return reply("Usage: /adsmode &lt;adsgram|monetag|both&gt;\n• adsgram — only AdsGram\n• monetag — only Monetag\n• both — AdsGram always first; Monetag only when AdsGram has no ad or fails");
+      }
+      const st = await game.updateSettings({ adsMode: v });
+      const c = game.adsConfig(st);
+      const missing = [];
+      if (v !== "monetag" && !c.savedReward) missing.push("AdsGram reward block (/setadsblock reward &lt;id&gt;)");
+      if (v !== "adsgram" && !c.savedZone) missing.push("Monetag zone (/setmonetag &lt;zone id&gt;)");
+      return reply(
+        [
+          `✅ Ads mode: <b>${v === "both" ? "BOTH (AdsGram first, Monetag as backup)" : v === "adsgram" ? "AdsGram only" : "Monetag only"}</b>`,
+          missing.length ? `⚠️ Still missing: ${missing.join(", ")}` : "",
+          c.enabled ? "" : "Ads are OFF right now — turn on with /adson",
+        ].filter(Boolean).join("\n"),
+      );
+    }
+    if (cmd === "/setadreward") {
+      const n = Number(arg.replace(",", "."));
+      if (!arg || !Number.isFinite(n) || n < 0 || n > 1e6) return reply("Usage: /setadreward &lt;UTYA&gt; (example: /setadreward 0.5)");
+      const v = Math.round(n * 1e4) / 1e4;
+      await game.updateSettings({ adReward: v });
+      return reply(`✅ Each watched ad now pays <b>${fmt(v)} ${TOKEN.symbol}</b>.`);
+    }
+    if (cmd === "/setadlimit") {
+      const n = Number(arg);
+      if (!arg || !Number.isInteger(n) || n < 0 || n > 500) return reply("Usage: /setadlimit &lt;number&gt; (0–500, example: /setadlimit 20)");
+      await game.updateSettings({ adLimit: n });
+      return reply(`✅ A user can now watch <b>${n}</b> paid ads per day.`);
+    }
+    if (cmd === "/setwalletad") {
+      const off = /^off$/i.test(arg);
+      const n = Number(arg);
+      if (!arg || (!off && (!Number.isInteger(n) || n < 0 || n > 1440))) return reply("Usage: /setwalletad &lt;minutes|off&gt;\nExample: /setwalletad 5 (0 = every time, off = no Wallet ad)");
+      await game.updateSettings({ walletAdMin: off ? -1 : n });
+      return reply(off ? "✅ No ad when the Wallet opens." : n === 0 ? "✅ An ad shows every time the Wallet opens." : `✅ An ad shows when the Wallet opens, at most once every ${n} min.`);
+    }
+    if (cmd === "/setopenad") {
+      const off = /^(off|0)$/i.test(arg);
+      const n = Number(arg);
+      if (!arg || (!off && (!Number.isInteger(n) || n < 1 || n > 600))) return reply("Usage: /setopenad &lt;seconds|off&gt;\nExample: /setopenad 7 (one ad 7 seconds after the app opens)");
+      await game.updateSettings({ openAdSec: off ? 0 : n });
+      return reply(off ? "✅ No automatic ad when the app opens." : `✅ One ad plays ${n} seconds after the app opens.`);
+    }
+    if (cmd === "/setadsblock") {
+      const [which, id] = arg.split(/\s+/);
+      const kind = (which || "").toLowerCase();
+      if ((kind !== "reward" && kind !== "wallet") || !id || !/^(int-)?\d{1,12}$/i.test(id)) {
+        return reply("Usage: /setadsblock &lt;reward|wallet&gt; &lt;id&gt;\nExample: /setadsblock reward 62421 · /setadsblock wallet int-62423");
+      }
+      await game.updateSettings(kind === "reward" ? { adsgramRewardBlock: id } : { adsgramWalletBlock: id });
+      return reply(`✅ AdsGram ${kind} block is now <code>${esc(id)}</code>.`);
+    }
+    if (cmd === "/setmonetag") {
+      if (/^off$/i.test(arg)) {
+        await game.updateSettings({ monetagZone: "" });
+        return reply("✅ Monetag zone removed.");
+      }
+      const zone = arg.match(/\d{5,12}/)?.[0];
+      if (!zone) return reply("Usage: /setmonetag &lt;zone id&gt; (the number from Monetag → Telegram Mini Apps)\nRemove: /setmonetag off");
+      await game.updateSettings({ monetagZone: zone });
+      return reply(`✅ Monetag zone <code>${zone}</code> saved.`);
     }
 
     // ---------- mining and withdrawals
