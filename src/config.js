@@ -69,6 +69,19 @@ export const VERIFY = {
 };
 
 /** Referrals: a friend counts when he opens the bot with your link AND connects his own TON wallet. */
+/**
+ * Ads (AdsGram + Monetag). Every value is changed from the bot: /ads, /adsmode, /setadreward, /setadlimit, /setwalletad,
+ * /setopenad, /setadsblock, /setmonetag. Block / zone ids are empty until they are set with the bot.
+ */
+export const ADS = {
+  reward: 0.5, // UTYA per watched rewarded ad (Mine tab → Watch ad), paid into the mined balance
+  dailyLimit: 20, // rewarded ads per user per day
+  walletCooldownMin: 5, // minutes between two Wallet ads for the same user (-1 = no Wallet ad, 0 = every time)
+  openAdSec: 7, // one automatic ad this many seconds after the Mini App opens (0 = off)
+  minWatchMs: 8_000, // an ad must have been open this long before the app may claim it
+  gapMs: 15_000, // shortest time between two paid ads for the same user
+};
+
 export const REFERRAL = {
   bonusUtya: 5, // paid to the inviter, once per friend, into his mined balance (admin: /setrefbonus)
 };
