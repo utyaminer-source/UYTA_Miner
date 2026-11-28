@@ -385,6 +385,20 @@ document.addEventListener("pointerdown", function (e) {
 // ------------------------------------------------------------------ translations
 const I18N = {
  "en": {
+  "ad.title": "Watch ad & earn",
+  "ad.sub": "Watch a short video ad to the end",
+  "ad.today": "Today {n}/{max}",
+  "ad.btn": "Watch ad · +{n} UTYA",
+  "ad.loading": "Loading ad…",
+  "ad.full": "Daily limit reached · come back tomorrow",
+  "ad.done": "+{n} UTYA added for watching the ad",
+  "ad.skipped": "Watch the whole ad to get the reward.",
+  "ad.none": "No ad available right now. Please try again in a few minutes.",
+  "err.ads_off": "Ads are not available right now.",
+  "err.ad_limit": "Daily ad limit reached. Come back tomorrow.",
+  "err.ad_wait": "Please wait a few seconds before the next ad.",
+  "err.ad_too_fast": "Please watch the whole ad.",
+  "err.ad_not_found": "Ad not found. Please watch the ad again.",
   "brand.sub": "Mine & buy UTYA",
   "price.live": "Live price",
   "price.age": "{s}s ago",
@@ -645,6 +659,20 @@ const I18N = {
   "ref.shareText": "Mine and buy UTYA in Telegram. Join with my link and connect your wallet:"
  },
  "ar": {
+  "ad.title": "شاهد الإعلان واربح",
+  "ad.sub": "شاهد إعلان فيديو قصيرًا حتى النهاية",
+  "ad.today": "اليوم {n}/{max}",
+  "ad.btn": "شاهد الإعلان · +{n} UTYA",
+  "ad.loading": "جارٍ تحميل الإعلان…",
+  "ad.full": "تم بلوغ الحد اليومي · عد غدًا",
+  "ad.done": "تمت إضافة +{n} UTYA لمشاهدة الإعلان",
+  "ad.skipped": "شاهد الإعلان كاملاً للحصول على المكافأة.",
+  "ad.none": "لا يوجد إعلان متاح الآن. حاول مرة أخرى بعد بضع دقائق.",
+  "err.ads_off": "الإعلانات غير متاحة حاليًا.",
+  "err.ad_limit": "تم بلوغ الحد اليومي للإعلانات. عد غدًا.",
+  "err.ad_wait": "يرجى الانتظار بضع ثوانٍ قبل الإعلان التالي.",
+  "err.ad_too_fast": "يرجى مشاهدة الإعلان كاملاً.",
+  "err.ad_not_found": "لم يتم العثور على الإعلان. يرجى مشاهدته مرة أخرى.",
   "brand.sub": "عدِّن واشترِ UTYA",
   "price.live": "السعر المباشر",
   "price.age": "قبل {s} ث",
@@ -905,6 +933,20 @@ const I18N = {
   "ref.shareText": "عدِّن واشترِ UTYA في تيليجرام. انضم عبر رابطي واربط محفظتك:"
  },
  "ru": {
+  "ad.title": "Смотри рекламу и зарабатывай",
+  "ad.sub": "Посмотрите короткую видеорекламу до конца",
+  "ad.today": "Сегодня {n}/{max}",
+  "ad.btn": "Смотреть · +{n} UTYA",
+  "ad.loading": "Загрузка рекламы…",
+  "ad.full": "Дневной лимит исчерпан · приходите завтра",
+  "ad.done": "+{n} UTYA за просмотр рекламы",
+  "ad.skipped": "Досмотрите рекламу до конца, чтобы получить награду.",
+  "ad.none": "Сейчас нет доступной рекламы. Попробуйте через несколько минут.",
+  "err.ads_off": "Реклама сейчас недоступна.",
+  "err.ad_limit": "Дневной лимит рекламы исчерпан. Приходите завтра.",
+  "err.ad_wait": "Подождите несколько секунд перед следующей рекламой.",
+  "err.ad_too_fast": "Пожалуйста, досмотрите рекламу.",
+  "err.ad_not_found": "Реклама не найдена. Посмотрите её ещё раз.",
   "brand.sub": "Майнинг и покупка UTYA",
   "price.live": "Цена сейчас",
   "price.age": "{s} с назад",
@@ -1561,7 +1603,7 @@ function wdRow(w) {
 }
 
 function viewMine() {
-  return mineCard();
+  return mineCard() + adCard();
 }
 
 // ------------------------------------------------------------------ NFT ducks (the pictures are drawn here, no image files needed)
@@ -2002,6 +2044,124 @@ async function fail(e) {
 }
 
 
+// ------------------------------------------------------------------ ads (AdsGram + Monetag)
+// The admin picks the network with /adsmode: adsgram (only AdsGram), monetag (only Monetag), both (AdsGram ALWAYS first; Monetag only
+// when AdsGram has no ad, fails or gets stuck). A network that is not in use arrives with an empty id and is skipped.
+// Nothing here can block the app: every step has a time limit, and a failed ad just means "no ad".
+const ADSGRAM_SDK = "https://sad.adsgram.ai/js/sad.min.js";
+const MONETAG_SDK = "https://libtl.com/sdk.js";
+const WALLET_AD_KEY = "utya_wallet_ad_at";
+const adScripts = {};
+let adRunning = false; // one ad at a time
+let adBusy = false; // the Watch-ad button shows "Loading ad…"
+let openAdDone = false; // the automatic "app opened" ad plays once per app session
+
+function adLoadScript(src, attrs, key) {
+  key = key || src;
+  if (adScripts[key]) return adScripts[key];
+  const p = new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = src;
+    el.async = true;
+    Object.keys(attrs || {}).forEach((k) => el.setAttribute(k, attrs[k]));
+    const timer = setTimeout(() => reject(new Error("ad script timeout")), 8000);
+    el.onload = () => { clearTimeout(timer); resolve(); };
+    el.onerror = () => { clearTimeout(timer); reject(new Error("ad script blocked")); };
+    document.head.appendChild(el);
+  });
+  p.catch(() => { delete adScripts[key]; }); // a failed load can be tried again next time
+  adScripts[key] = p;
+  return p;
+}
+const adTimeout = (p, ms, fallback) => Promise.race([p, new Promise((r) => setTimeout(() => r(fallback), ms))]);
+
+async function adsgramShow(blockId) {
+  if (!blockId) return "none";
+  try {
+    await adLoadScript(ADSGRAM_SDK);
+    const ctl = window.Adsgram && window.Adsgram.init({ blockId: blockId });
+    if (!ctl) return "none";
+    const res = await ctl.show();
+    return res && res.done ? "watched" : "skipped";
+  } catch (e) {
+    // AdsGram rejects with { error: false } when the user closed the ad early, { error: true } when there was no ad or it failed
+    return e && typeof e === "object" && e.error === false ? "skipped" : "none";
+  }
+}
+async function monetagShow(zone) {
+  if (!zone) return "none";
+  const fnName = "show_" + zone;
+  try {
+    await adLoadScript(MONETAG_SDK, { "data-zone": zone, "data-sdk": fnName }, "monetag:" + zone);
+    let fn = window[fnName];
+    for (let i = 0; i < 15 && typeof fn !== "function"; i++) { await new Promise((r) => setTimeout(r, 200)); fn = window[fnName]; }
+    if (typeof fn !== "function") return "none";
+    await fn();
+    return "watched";
+  } catch (e) {
+    return "none";
+  }
+}
+/** AdsGram first, Monetag only as the backup. */
+function adOrder(a) {
+  const order = [];
+  if (a.rewardBlock || a.walletBlock) order.push("adsgram");
+  if (a.monetagZone) order.push("monetag");
+  return order;
+}
+// How long to wait for one network. AdsGram gets less time so that, when it is stuck, Monetag can still play.
+const AD_WAIT = { reward: { adsgram: 75000, monetag: 180000 }, inter: { adsgram: 45000, monetag: 60000 } };
+/** kind "reward" = Watch-ad (pays UTYA), "inter" = Wallet / app-open ad (no reward). */
+async function playAd(a, kind) {
+  for (const src of adOrder(a)) {
+    const block = kind === "reward" ? a.rewardBlock : a.walletBlock;
+    const r = await adTimeout(src === "adsgram" ? adsgramShow(block) : monetagShow(a.monetagZone), AD_WAIT[kind][src], "none");
+    if (r !== "none") return { result: r, source: src }; // closed early: no second ad, just say so
+  }
+  return { result: "none", source: null };
+}
+function lastWalletAd() { try { return Number(localStorage.getItem(WALLET_AD_KEY)) || 0; } catch (e) { return 0; } }
+/** True when opening the Wallet should show an ad now. */
+function walletAdDue() {
+  const a = S && S.ads;
+  if (!a || !a.enabled || a.walletCooldownMin < 0 || (!a.walletBlock && !a.monetagZone)) return false;
+  return Date.now() - lastWalletAd() >= a.walletCooldownMin * 60000;
+}
+/** Wallet / app-open ad. Always finishes (at most about 2 minutes), whatever happens with the ad. */
+async function showWalletAd(a) {
+  const run = async () => {
+    const r = await playAd(a, "inter");
+    if (r.result !== "none") { try { localStorage.setItem(WALLET_AD_KEY, String(Date.now())); } catch (e) {} }
+  };
+  await adTimeout(run(), 110000, undefined);
+}
+/** One automatic ad X seconds (default 7) after the app opens. It also counts as the Wallet ad. */
+function scheduleOpenAd() {
+  const a = S && S.ads;
+  const sec = a ? Number(a.openAdSec) || 0 : 0;
+  if (openAdDone || !a || !a.enabled || sec <= 0 || (!a.walletBlock && !a.monetagZone)) return;
+  setTimeout(() => {
+    const now = S && S.ads;
+    if (openAdDone || !now || !now.enabled || (!now.walletBlock && !now.monetagZone)) return;
+    openAdDone = true;
+    if (mtOn || document.hidden || adRunning) return; // maintenance, the user left the app, or another ad is playing
+    adRunning = true;
+    showWalletAd(now).finally(() => { adRunning = false; });
+  }, sec * 1000);
+}
+/** Mine tab: "Watch ad & earn" card. */
+function adCard() {
+  const a = S.ads;
+  if (!a || !a.enabled || (!a.rewardBlock && !a.monetagZone)) return "";
+  const full = a.todayCount >= a.dailyLimit;
+  const pct = a.dailyLimit > 0 ? Math.min(100, (a.todayCount / a.dailyLimit) * 100) : 100;
+  const label = adBusy ? t("ad.loading") : full ? t("ad.full") : "▶ " + t("ad.btn", { n: nf(a.reward, 4) });
+  return '<div class="card"><h3>🎬 ' + esc(t("ad.title")) + '</h3><div class="muted">' + esc(t("ad.sub")) + "</div>" +
+    '<div class="row"><span>' + esc(t("ad.today", { n: Math.min(a.todayCount, a.dailyLimit), max: a.dailyLimit })) + "</span><b>+" + esc(nf(a.reward, 4)) + " UTYA</b></div>" +
+    '<div style="height:6px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden;margin:6px 0 12px"><div style="height:100%;width:' + pct + '%;background:linear-gradient(90deg,#22d3ee,#8b5cf6)"></div></div>' +
+    '<button class="btn' + (full ? " ghost" : "") + '" data-a="adWatch"' + (full || adBusy ? " disabled" : "") + ">" + esc(label) + "</button></div>";
+}
+
 function render() {
   if (!S) return;
   document.documentElement.lang = lang;
@@ -2174,7 +2334,34 @@ document.addEventListener("click", async (ev) => {
   if (!el) return;
   const a = el.dataset.a;
   buzz();
-  if (a === "tab") { tab = el.dataset.v; render(); if (tab === "buy") { quote = null; refreshQuote(); } return; }
+  if (a === "tab") {
+    // Opening the Wallet may show an ad first (at most once per X minutes). The Wallet always opens afterwards.
+    if (el.dataset.v === "wallet" && tab !== "wallet" && walletAdDue()) {
+      if (adRunning) return;
+      adRunning = true;
+      toast(t("ad.loading"));
+      showWalletAd(S.ads).finally(() => { adRunning = false; tab = "wallet"; render(); });
+      return;
+    }
+    tab = el.dataset.v; render(); if (tab === "buy") { quote = null; refreshQuote(); } return;
+  }
+  if (a === "adWatch") {
+    if (adRunning || !S.ads) return;
+    adRunning = true; adBusy = true; render();
+    try {
+      await api("/api/ad/start", {});
+      const r = await playAd(S.ads, "reward");
+      if (r.result === "watched" && r.source) {
+        const c = await api("/api/ad/claim", { source: r.source });
+        if (c.state) S = c.state;
+        toast(t("ad.done", { n: nf(c.amount, 4) }), "ok"); buzz("ok");
+        if (c.viaCallback) setTimeout(refreshState, 2500); // with the AdsGram Reward URL the server pays a moment later
+      } else if (r.result === "skipped") toast(t("ad.skipped"), "err");
+      else toast(t("ad.none"), "err");
+    } catch (e) { await fail(e); }
+    finally { adRunning = false; adBusy = false; render(); }
+    return;
+  }
   if (a === "preset") { amount = el.dataset.v; const i = $("#amt"); if (i) i.value = amount; document.querySelectorAll(".chips button").forEach((b) => b.classList.toggle("on", b.dataset.v === amount)); quote = null; quoteErr = null; refreshQuoteUI(); refreshQuote(); return; }
   if (a === "connect") { const ui = await getTon(); if (ui) ui.openModal(); else toast(t("err.generic"), "err"); return; }
   if (a === "disconnect") { const ui = ton(); if (ui) { try { await ui.disconnect(); } catch (e) {} } render(); return; }
@@ -2316,6 +2503,7 @@ async function boot() {
   }
   lang = S.user.lang || "en";
   render(); // the app is shown at once
+  scheduleOpenAd(); // one automatic ad a few seconds after the app opens
   // the wallet connector is created as soon as its script is there (a restored wallet shows up), without holding the app back
   tonLoaded().then(() => { ton(); const acc = connectedAccount(); if (acc) syncWallet(acc.address).then(render).catch(() => {}); }).catch(() => {});
   refreshQuote();
