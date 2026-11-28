@@ -3,6 +3,8 @@
 export const BRAND = {
   name: "UTYA Miner",
   username: "UTYA_miner_bot",
+  // Short name of the Mini App in BotFather (/newapp): invite links open https://t.me/UTYA_miner_bot/app directly.
+  appShortName: "app",
   // Set the environment variable UTYA_OFFICIAL=1 ONLY if you really are the Utya project (or have its written permission).
   // Then the app and the bot say "official". Otherwise they say "independent service, not affiliated" (the truth for everybody else).
   official: process.env.UTYA_OFFICIAL === "1",
