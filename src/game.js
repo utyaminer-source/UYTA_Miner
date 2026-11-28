@@ -11,7 +11,7 @@
 //               While settings.verifyRequired is on, only verified accounts can request a withdrawal.
 // Withdrawal status: pending (balance is held) -> sent (admin sent the UTYA) | rejected (balance goes back) | cancelled (user took it back)
 import crypto from "node:crypto";
-import { BRAND, DEFAULTS, LANGS, MINING, NFT, ORDER, REFERRAL, TOKEN, VERIFY } from "./config.js";
+import { ADS, BRAND, DEFAULTS, LANGS, MINING, NFT, ORDER, REFERRAL, TOKEN, VERIFY } from "./config.js";
 import { T } from "./messages.js";
 import { normalizeWallet, toNano } from "./ton.js";
 
@@ -93,6 +93,17 @@ export async function getSettings() {
     verifyRequired: typeof s.verifyRequired === "boolean" ? s.verifyRequired : VERIFY.required, // /verifyon /verifyoff
     verifyPrice: pos(s.verifyPrice, VERIFY.priceTon), // TON, /setverifyprice
     refBonus: Number.isFinite(s.refBonus) && s.refBonus >= 0 ? s.refBonus : REFERRAL.bonusUtya, // UTYA per counted friend (0 = referrals pay nothing)
+    // ---- ads (AdsGram + Monetag)
+    adsOff: s.adsOff === true, // /adsoff /adson
+    adsMode: s.adsMode === "adsgram" || s.adsMode === "monetag" ? s.adsMode : "both", // /adsmode: both = AdsGram first, Monetag as backup
+    adReward: Number.isFinite(s.adReward) && s.adReward >= 0 ? s.adReward : ADS.reward, // UTYA per rewarded ad
+    adLimit: Number.isInteger(s.adLimit) && s.adLimit >= 0 ? s.adLimit : ADS.dailyLimit, // rewarded ads per user per day
+    walletAdMin: Number.isInteger(s.walletAdMin) ? s.walletAdMin : ADS.walletCooldownMin, // minutes between Wallet ads (-1 = off)
+    openAdSec: Number.isInteger(s.openAdSec) && s.openAdSec >= 0 ? s.openAdSec : ADS.openAdSec, // seconds before the automatic ad (0 = off)
+    adsgramRewardBlock: typeof s.adsgramRewardBlock === "string" ? s.adsgramRewardBlock : "",
+    adsgramWalletBlock: typeof s.adsgramWalletBlock === "string" ? s.adsgramWalletBlock : "",
+    monetagZone: typeof s.monetagZone === "string" ? s.monetagZone : "",
+    adsgramCallbackAt: Number.isFinite(s.adsgramCallbackAt) ? s.adsgramCallbackAt : 0, // set when AdsGram first called the Reward URL
   };
 }
 export async function updateSettings(patch) {
@@ -953,6 +964,7 @@ export async function stateFor(id) {
       session: sessionView(u),
     },
     nft: await nftView(u, s),
+    ads: adsView(u, s),
     withdrawals: withdrawals.map(withdrawView),
     user: { id: u.id, name: u.name, wallet: u.wallet, lang: langOf(u), verified: Boolean(u.verified) },
     verify: { required: s.verifyRequired, priceTon: s.verifyPrice, verified: Boolean(u.verified), at: u.verified ? u.verifiedAt ?? 0 : 0 },
@@ -1007,3 +1019,133 @@ export async function userInfo(id) {
 }
 export const getUser = (id) => db.getUser(id);
 export const allUserIds = () => db.allUserIds();
+
+// ---------------------------------- ads --------------------------------------
+// AdsGram + Monetag. /adsmode: adsgram (only AdsGram), monetag (only Monetag), both (AdsGram always first, Monetag only when
+// AdsGram has no ad or fails). Rewarded ads (Mine tab → Watch ad) pay UTYA into the mined balance. The Wallet tab and the app
+// opening can show an interstitial (no reward). AdsGram can also call our Reward URL (GET /api/adsgram): once it has done that
+// one time, only that server-to-server call pays AdsGram ads, so nobody can fake one from the app.
+
+const adDayKey = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
+
+/** The ad settings as they are right now. */
+export function adsConfig(s) {
+  const useAdsgram = s.adsMode !== "monetag";
+  const useMonetag = s.adsMode !== "adsgram";
+  return {
+    enabled: !s.adsOff,
+    mode: s.adsMode,
+    reward: s.adReward,
+    dailyLimit: s.adLimit,
+    walletCooldownMin: s.walletAdMin,
+    openAdSec: s.openAdSec,
+    savedReward: s.adsgramRewardBlock,
+    savedWallet: s.adsgramWalletBlock,
+    savedZone: s.monetagZone,
+    // what the app gets: an empty id means "do not use this network"
+    rewardBlock: useAdsgram ? s.adsgramRewardBlock : "",
+    walletBlock: useAdsgram ? s.adsgramWalletBlock : "",
+    monetagZone: useMonetag ? s.monetagZone : "",
+    callbackOn: s.adsgramCallbackAt > 0,
+  };
+}
+
+function adsOf(u) {
+  u.ads = { day: "", count: 0, last: 0, start: 0, earned: 0, ...(u.ads ?? {}) };
+  return u.ads;
+}
+
+/** What the Mini App needs (inside /api/state). */
+export function adsView(u, s) {
+  const c = adsConfig(s);
+  const a = adsOf({ ads: u.ads });
+  return {
+    enabled: c.enabled,
+    mode: c.mode,
+    reward: c.reward,
+    dailyLimit: c.dailyLimit,
+    todayCount: a.day === adDayKey() ? a.count : 0,
+    rewardBlock: c.rewardBlock,
+    walletBlock: c.walletBlock,
+    walletCooldownMin: c.walletCooldownMin,
+    openAdSec: c.openAdSec,
+    monetagZone: c.monetagZone,
+  };
+}
+
+/** Pays one ad if the gate lets it through (daily limit + a short gap). Runs under the user's lock, so it can not race. */
+async function payAd(userId, s) {
+  const c = adsConfig(s);
+  const paid = await patchUser(userId, (u) => {
+    const a = adsOf(u);
+    const now = Date.now();
+    if (a.last && now - a.last < ADS.gapMs) return false;
+    const day = adDayKey(now);
+    const count = a.day === day ? a.count : 0;
+    if (count >= c.dailyLimit) return false;
+    a.day = day;
+    a.count = count + 1;
+    a.last = now;
+    if (c.reward > 0) {
+      const m = mineOf(u);
+      m.balance = round4(m.balance + c.reward);
+      m.total = round4(m.total + c.reward);
+      a.earned = round4(a.earned + c.reward);
+    }
+    return true;
+  });
+  if (paid && c.reward > 0) await db.incMeta("minedUtya4", Math.round(c.reward * 1e4));
+  return paid;
+}
+
+/** POST /api/ad/start — the app is about to show a rewarded ad. */
+export async function adStart(userId) {
+  const s = await getSettings();
+  const c = adsConfig(s);
+  if (!c.enabled || (!c.rewardBlock && !c.monetagZone)) throw new GameError("Ads are not available right now.", "ads_off");
+  await patchUser(userId, (u) => {
+    const a = adsOf(u);
+    if ((a.day === adDayKey() ? a.count : 0) >= c.dailyLimit) throw new GameError("Daily ad limit reached. Come back tomorrow.", "ad_limit");
+    a.start = Date.now();
+  });
+}
+
+/** POST /api/ad/claim — the app says the ad was watched to the end. Returns the UTYA paid (0 when AdsGram's server pays). */
+export async function adClaim(userId, rawSource) {
+  const source = rawSource === "monetag" ? "monetag" : "adsgram";
+  const s = await getSettings();
+  const c = adsConfig(s);
+  if (!c.enabled) throw new GameError("Ads are not available right now.", "ads_off");
+  const startedAt = await patchUser(userId, (u) => {
+    const a = adsOf(u);
+    const at = a.start;
+    a.start = 0;
+    return at;
+  });
+  const watched = Date.now() - startedAt;
+  if (!startedAt || watched > 15 * 60_000) throw new GameError("Ad not found. Please watch the ad again.", "ad_not_found");
+  if (watched < ADS.minWatchMs) throw new GameError("Please watch the whole ad.", "ad_too_fast");
+  if ((source === "monetag" && !c.monetagZone) || (source === "adsgram" && !c.rewardBlock)) {
+    throw new GameError("Ad not found. Please watch the ad again.", "ad_not_found");
+  }
+  // AdsGram pays through its Reward URL once that is set up: the app only refreshes then.
+  if (source === "adsgram" && c.callbackOn) return { amount: c.reward, viaCallback: true };
+  if (!(await payAd(userId, s))) {
+    const u = await mustUser(userId);
+    const a = adsOf(u);
+    const used = a.day === adDayKey() ? a.count : 0;
+    if (used >= c.dailyLimit) throw new GameError("Daily ad limit reached. Come back tomorrow.", "ad_limit");
+    throw new GameError("Please wait a few seconds before the next ad.", "ad_wait");
+  }
+  return { amount: c.reward, viaCallback: false };
+}
+
+/** AdsGram's server called our Reward URL for this Telegram user. */
+export async function payAdFromCallback(telegramId) {
+  let s = await getSettings();
+  if (!s.adsgramCallbackAt) s = await updateSettings({ adsgramCallbackAt: Date.now() });
+  const c = adsConfig(s);
+  if (!c.enabled || !c.rewardBlock) return "off";
+  if (!(await db.getUser(telegramId))) return "unknown";
+  return (await payAd(telegramId, s)) ? "paid" : "limit";
+}
