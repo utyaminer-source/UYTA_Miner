@@ -5,6 +5,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { verifyInitData } from "./src/auth.js";
+import { adsKeyOk } from "./src/ads-key.js";
 import { createBot } from "./src/bot.js";
 import { BRAND, MAX_REQUESTS_PER_MINUTE, PAYMENT_SWEEP_MS, PRICE } from "./src/config.js";
 import { openDb } from "./src/db.js";
@@ -257,6 +258,14 @@ async function handleApi(req, res, pathname, query) {
     // ---- account verification (pay once in TON; the payment is checked with /api/pay/check like every order)
     case "/api/verify/prepare":
       return json(res, 200, { payment: await pay.prepareVerify(id) });
+    // ---- ads (Mine tab → Watch ad)
+    case "/api/ad/start":
+      await game.adStart(id);
+      return json(res, 200, { ok: true });
+    case "/api/ad/claim": {
+      const r = await game.adClaim(id, String(body.source ?? ""));
+      return json(res, 200, { ...r, state: await game.stateFor(id) });
+    }
     case "/api/withdraw":
       await game.requestWithdraw(id, body.amount);
       return json(res, 200, { state: await game.stateFor(id) });
@@ -302,6 +311,16 @@ const server = http.createServer(async (req, res) => {
       res.end("ok");
       void bot.handleUpdate(update);
       return;
+    }
+
+    // AdsGram Reward URL: AdsGram's server calls it (GET, no Telegram login) after a user watched a rewarded ad to the end.
+    if (pathname === "/api/adsgram") {
+      if (!adsKeyOk(url.searchParams.get("key"))) return json(res, 403, { ok: false, error: "forbidden" });
+      const uid = Number(url.searchParams.get("uid") || url.searchParams.get("userid") || url.searchParams.get("userId"));
+      if (!Number.isSafeInteger(uid) || uid <= 0) return json(res, 400, { ok: false, error: "bad user" });
+      const result = await game.payAdFromCallback(uid);
+      console.log(`[ads] adsgram reward ${uid}: ${result}`);
+      return json(res, 200, { ok: true, result });
     }
 
     if (pathname.startsWith("/api/")) return await handleApi(req, res, pathname, url.searchParams);
