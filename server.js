@@ -208,7 +208,10 @@ const bannedBody = async () => ({ error: "Your account is blocked.", code: "bann
 async function handleApi(req, res, pathname, query) {
   const auth = verifyInitData(req.headers["x-init-data"], BOT_TOKEN);
   if (!auth) return json(res, 401, { error: "Please open the app from Telegram." });
-  const me = await game.ensureUser(auth.user);
+  // A friend who came with a direct Mini App link (t.me/<bot>/app?startapp=ref_<id>) never pressed /start in the bot, so the
+  // inviter is read here. ensureUser only uses it for a brand-new account, never for yourself.
+  const refMatch = /^ref_(\d{3,15})$/.exec(auth.startParam || "");
+  const me = await game.ensureUser(auth.user, refMatch ? { ref: Number(refMatch[1]) } : {});
   const id = me.id;
   if (me.banned) return json(res, 403, await bannedBody());
   if (overLimit(id) && !(await isStaff(id))) return json(res, 429, { error: "Too many requests. Please slow down.", code: "slow_down" });
