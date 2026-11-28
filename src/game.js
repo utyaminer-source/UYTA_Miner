@@ -944,7 +944,9 @@ export async function stateFor(id) {
     official: BRAND.official,
     referral: {
       bonus: s.refBonus,
-      link: `https://t.me/${hooks.botUsername || BRAND.username}?start=ref_${id}`,
+      // Opens the Mini App straight away (https://t.me/<bot>/app). The code comes back as start_param "ref_<id>" and is read
+      // in server.js; old t.me/<bot>?start=ref_<id> links keep working in the bot.
+      link: `https://t.me/${hooks.botUsername || BRAND.username}/${BRAND.appShortName || "app"}?startapp=ref_${id}`,
       invited: friends.length,
       counted: friends.filter((f) => f.refCounted).length,
       earned: m.refEarned,
